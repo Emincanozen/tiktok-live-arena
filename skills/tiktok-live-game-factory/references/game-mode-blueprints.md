@@ -1,78 +1,66 @@
-# Game Mode Technical Blueprints & Wiring Guide
+# Mode blueprints and engine helpers
 
-## 1. Archetype Blueprints
+Open this file when writing the logic of a mode.
 
-| Mode | Core State | Primary `onAction` Hooks | Win / Round Loop |
-| :--- | :--- | :--- | :--- |
-| `arena` | `soldiers[]`, `TEAMS.red/blue` HP, `maxRedX`/`minBlueX` barriers | `join` -> assign team; `spawn` -> spawn units; `boost` -> heal/buff | Castle HP reaches 0 or `roundSeconds` expires |
-| `balls` | `balls[]`, `ringAngle`, `gapAngle`, `obstacles[]` | `spawn`/`join` -> spawn named ball; `boost` -> Mega Ball + shatter | Continuous or timer round; tracks escapes & score |
-| `halay` | `dancers[]`, `leaderId`, `bpm`, `stepPhase` | `join`/`spawn` -> join chain + raise BPM; `boost` -> fireworks/leader | Continuous party energy & top gifter crown |
-| `music` | `orbs[]`, `tracks` (Lead/Bass/Arp/Beat), `combo`, `bpm` | `spawn` -> drop instrument orbs; `boost` -> Maestro Overdrive | Continuous track + combo multiplier |
-| `boss` | `boss` (HP, phase, shield), `heroes[]`, `projectiles[]` | `spawn` -> summon hero; `boost` -> Meteor/Laser/Shield | Boss HP = 0 -> crowns Raid MVP & levels up Titan |
-| `monster` | `survivors[]`, `monster` (owner, rage, trail), `snipes[]` | `1-99💎` -> Dash+Shield/Revive; `100+💎` -> Monster Takeover; `500+💎`/`boost` -> `@name` Snipe | Survival score + bounty MVP |
+## What a mode must return
 
----
+`{ reset(clear), onAction(E, a, ev, u), update(E, dt, roundTime), draw(E) }`, registered as `window.OverlayModes.<key>`. The generator writes a working skeleton.
 
-## 2. Custom `OverlayModes.<slug>` Boilerplate
+- `dt` is in seconds, capped at 0.1. Multiply every speed by it.
+- `reset(clear)` runs at each new round and on every mode switch. `clear` is true when the leaderboard is wiped too.
+- `u` can be null: an action without a viewer (test, timer).
+- `update` moves, `draw` draws. No random numbers in `draw`, or everything shakes.
+
+## Helpers on `E`
+
+| Helper | Use |
+|---|---|
+| `W`, `H`, `ctx` | 1920, 1080, 2D context |
+| `txt(s, x, y, font, fill, align, stroke)` | outlined text; `stroke = false` removes the outline |
+| `rr(x, y, w, h, r)` | rounded rectangle path, then fill it yourself |
+| `glassBox(x, y, w, h, r, borderCol)`, `glow(x, y, r, key)` | panel, light halo |
+| `drawAvatar(x, y, r, url, name, borderCol)` | round avatar, initials when the image fails |
+| `getAvatar(url)` | cached image |
+| `part(x, y, vx, vy, col, life, size)`, `burst(x, y, col, count, speed)` | particles |
+| `floatText(x, y, text, col, size)`, `confetti()` | rising text, celebration |
+| `pushAlert(text, 'gift' \| 'follow' \| 'big')` | banner. Queue of 6, the rest is dropped |
+| `tone(freq, dur, type, vol, slide)`, `noise(dur, vol)` | WebAudio notes |
+| `sfx('coin' \| 'horn' \| 'boom' \| 'join')` | built-in sounds |
+| `tts(text)` | spoken text, in the language of the settings |
+| `addShake(amount)`, `hitStop(seconds)`, `vignette(intensity, 'r,g,b')` | impact: 12 for a hit, 0.05 s, danger |
+| `fmtTime(seconds)` | `M:SS` |
+| `endRound(winner, customMvp)` | MVP screen, `game:result`, new round. Call it once |
+
+Check a signature in `public/js/overlay.js` (`E_SHARED`) if the repo has moved on.
+
+## The six built-in modes
+
+| Mode | State | `onAction` | End of round |
+|---|---|---|---|
+| `arena` Castle Siege | soldiers, castle HP, `maxRedX` / `minBlueX` | `join` team, `spawn` soldiers, `boost` heal | HP 0 or timer |
+| `balls` Chaos Ball Ring | balls, ring and gap angle, obstacles | `spawn`/`join` ball, `boost` mega ball | timer |
+| `halay` Dance Party | dancers, leader, bpm | join the chain, `boost` fireworks | timer, top gifter is leader |
+| `music` Synth Maestro | orbs, 4 tracks, combo | `spawn` orb, `boost` overdrive | timer |
+| `boss` Titan Raid | boss HP, phase, heroes | `spawn` hero, `boost` meteor, laser, shield | boss HP 0 |
+| `monster` Monster Hunt | survivors, monster, snipes | 1-99 dash and shield, 100-499 become the monster, 500+ strike on `@name` | timer, survival score |
+
+Submodes exist for `arena` only: `frontline`, `lanes`, `tug`. In `arena`, soldiers must not walk past the enemy front line while enemies are alive: this rule was hard won, keep it.
+
+For a targeted effect, the engine already reads the chat: `@name`, `kill name`, `hunt name`, `target name` or `snipe name` puts the target in `u.targetName`. When it is empty, fall back on the leader.
+
+## Once per gift
 
 ```js
-(function () {
-  'use strict';
-  window.OverlayModes = window.OverlayModes || {};
-
-  window.OverlayModes.my_mode = (function () {
-    let entities = [];
-    let score = 0;
-
-    function reset(clear) {
-      entities = [];
-      if (clear) score = 0;
-    }
-
-    function onAction(E, a, ev, u) {
-      const dm = (ev.gift && ev.gift.diamonds ? ev.gift.diamonds : 0) * (ev.gift && ev.gift.count ? ev.gift.count : 1);
-      if (a.type === 'spawn' || a.type === 'join') {
-        const name = (u && u.nickname) || 'Viewer';
-        entities.push({
-          x: 200 + Math.random() * (E.W - 400),
-          y: 220 + Math.random() * (E.H - 420),
-          r: dm >= 100 ? 34 : 20,
-          name,
-          avatar: (u && u.avatar) || '',
-          col: '#00e5ff',
-        });
-        E.tone(523.25, 0.08, 'triangle', 0.12);
-      } else if (a.type === 'boost') {
-        score += a.power || 50;
-        E.addShake(12);
-        E.confetti();
-      }
-    }
-
-    function update(E, dt, roundTime) {
-      // 60 FPS state updates
-    }
-
-    function draw(E) {
-      const ctx = E.ctx;
-      for (const e of entities) {
-        E.drawAvatar(e.x, e.y, e.r, e.avatar, e.name, e.col);
-        E.txt(e.name, e.x, e.y + e.r + 22, '700 16px Segoe UI, Arial', '#fff', 'center');
-      }
-      E.txt('SCORE: ' + score, E.W / 2, 70, '800 32px Segoe UI, Arial', '#ffd23f', 'center');
-    }
-
-    return { reset, onAction, update, draw };
-  })();
-})();
+let lastEv = null;
+function onAction(E, a, ev, u) {
+  const value = ev.gift ? (ev.gift.diamonds || 0) * (ev.gift.count || 1) : 0;
+  const firstCall = ev.id !== lastEv;   // spawn and boost of one gift share ev.id
+  lastEv = ev.id;
+  if (value && firstCall) giveReward(E, u, value);
+  if (a.type === 'boost' && !value) giveBoost(E, a.power);
+}
 ```
 
----
+## Wiring by hand
 
-## 3. Wiring Checklist for a New Mode (`<slug>`)
-
-1. **Backend (`src/store.js`):** Add `'<slug>'` to `GAME_MODES`.
-2. **Overlay Engine (`public/js/overlay.js`):** Add `'<slug>'` to `VALID_MODES`.
-3. **Overlay HTML (`public/overlay.html`):** Include `<script src="/js/mode-<slug>.js"></script>` after `overlay-modes.js` (or add the module inside `overlay-modes.js`).
-4. **Dashboard HTML (`public/dashboard.html`):** Add a `<button type="button" class="mode-card" data-mode="<slug>">` inside `#modeGrid`.
-5. **Smoke Test (`tests/smoke.js`):** Add `{ gameMode: '<slug>' }` to `modeCases` and run `npm test`.
+Only if `--wire` refuses: `src/store.js` `GAME_MODES`; `public/js/overlay.js` `VALID_MODES`; `public/overlay.html` script tag after `overlay-modes.js` and before `overlay.js`; `public/dashboard.html` button in `#modeGrid`; `public/js/dashboard.js` `MODE_LABELS`; `tests/smoke.js` `modeCases`.

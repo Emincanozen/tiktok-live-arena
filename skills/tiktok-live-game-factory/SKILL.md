@@ -1,101 +1,84 @@
 ---
 name: tiktok-live-game-factory
-description: Scaffolds, extends, and exports interactive TikTok LIVE Canvas overlay games and monetization suites built on TikTok Live Arena (6 archetypes: arena, balls, halay, music, boss, monster). Use when creating new TikTok LIVE game modes, tuning gift-to-action rules, or exporting a standalone interactive stream project.
+description: "Create or tune a TikTok LIVE overlay game: \"a game for my TikTok live\", \"add a mode\", \"tune the gifts\". Built on TikTok Live Arena: new mode wired, gift rules, tests, standalone export. Not for an ordinary web or 3D game."
 ---
 
-# TikTok Live Game Factory
+# TikTok LIVE game factory
 
-A reusable skill and CLI generator for building 60 FPS interactive **TikTok LIVE** overlay games (compatible with OBS Studio and TikTok LIVE Studio Browser Sources) powered by **Node.js**, **Express 5**, **Socket.IO 4**, and `tiktok-live-connector`.
+Answer in the language the request is written in.
 
-Installable via `npx skills add Emincanozen/tiktok-live-arena` or by copying `skills/tiktok-live-game-factory/` into a global skills folder (`~/.gemini/config/skills/` or `~/.agents/skills/`).
+A canvas overlay that viewers play through gifts, likes, comments and follows. It runs on Node, Express 5, Socket.IO 4 and `tiktok-live-connector`, and is shown in OBS or TikTok LIVE Studio as a browser source.
 
----
+- `REPO` below is a clone of `https://github.com/Emincanozen/tiktok-live-arena`. Its `CONTRACT.md` is the reference for events, actions, settings and default rules: read it before changing the server.
+- `SKILL` below is this skill's folder.
 
-## 1. System Architecture
+## How an event reaches the game
 
-Events flow through a single normalized pipeline regardless of whether they originate from a live TikTok stream, the built-in simulator, or manual dashboard test buttons:
+`TikTok LIVE | simulator | dashboard test` → `tiktok:event` → rules (`src/rules.js`, `data/rules.json`) → `action` → `OverlayModes[mode].onAction(E, a, ev, u)`.
 
-```text
-TikTok LIVE / Simulator / Manual Test
-   │
-   ▼  (src/tiktok.js | src/simulator.js)
-Normalized Event: `tiktok:event`
-   │  { id, type, source, ts, user: { uniqueId, nickname, avatar }, gift?, likeCount?, comment? }
-   ▼
-Rules Engine (src/rules.js -> data/rules.json)
-   │  Matches gift/like/chat/follow/share/member/subscribe + cooldowns + templating
-   ▼
-Socket.IO Broadcast: `action`
-   │  { id, ruleId, event, action: { type, ... } }
-   ▼
-Canvas Overlay (public/js/overlay.js + public/js/overlay-modes.js)
-   └─► Dispatches to active `OverlayModes[mode]` (or built-in `arena` engine)
-```
+- `a.type`: only `spawn`, `join` and `boost` reach a mode. `alert`, `tts`, `confetti` and `sound` are handled before.
+- **One gift can fire several rules.** With the default rules, a 500💎 gift calls the mode twice with the same `ev`: `spawn` (any gift), then `boost` (500+). Count value or trigger a takeover once per `ev.id`, not once per call.
+- `ev.gift.diamonds` is the price of **one** gift: the value is `diamonds * count`. A streak arrives as one event, when it ends.
+- The engine already adds diamonds to the viewer's total. Do not add them again.
+- `onAction` is not called between rounds: a gift sent during the MVP screen has no effect in the mode. Keep that screen short, or say it on screen.
+- `spawn` units are limited to 1..50. Read `ev.gift` for the real value.
 
----
+## 1. Design before coding
 
-## 2. `E_SHARED` Overlay API (`public/js/overlay.js`)
+Settle in a few lines: what the viewer sees **in the first second** after acting, what a free action gives (comment, like, follow), what small, medium and large gifts give, how a round ends, and what the screen does when nobody plays for two minutes.
 
-Every custom mode registered on `window.OverlayModes.<slug>` receives `E` (`E_SHARED`) in `onAction(E, a, ev, u)`, `update(E, dt, roundTime)`, and `draw(E)`:
+- Free viewers must be able to play and win something. A game only for payers empties the room.
+- Every action shows the viewer's name and avatar, because being seen is the real reward.
+- **Vertical live**: the canvas is 1920×1080. Fitted to a phone's width (about 390 points) it is shrunk 5 times: a 16 px label becomes 3 points. Two ways out, choose one and say it: keep the full width with names at 40 px or more and important text at 60 px or more; or play only in the centre column, 608 px wide (x from 656 to 1264), and crop the source to it in the streaming app, which makes everything 3 times bigger. TikTok's comments cover the lower part: nothing essential there.
+- Cap entities (80 in the skeleton) and sounds: a busy live sends dozens of events per second.
+- The timer sits at the top centre, down to y = 80. Keep your title below it.
 
-| Property / Method | Signature / Type | Purpose |
-| :--- | :--- | :--- |
-| `W`, `H` | `1920`, `1080` | Fixed 16:9 canvas coordinate space |
-| `ctx` | `CanvasRenderingContext2D` | Main 2D rendering context |
-| `txt` | `(s, x, y, font, fill, align, stroke)` | Outlined crisp HUD/label text |
-| `rr` | `(x, y, w, h, r)` | Rounded rectangle path helper |
-| `part` | `(x, y, vx, vy, col, life, size)` | Spawn single particle |
-| `burst` | `(x, y, col, count, speed)` | Radial particle burst |
-| `floatText` | `(x, y, text, col, size)` | Rising floating damage/callout text |
-| `confetti` | `()` | Full-screen celebration confetti |
-| `tone` | `(freq, dur, type, vol, slide)` | Zero-latency WebAudio oscillator note |
-| `noise` | `(dur, vol)` | WebAudio percussive noise burst |
-| `sfx` | `(name)` | Built-in SFX (`'coin'`, `'horn'`, `'boom'`, `'join'`) |
-| `getAvatar` | `(url)` | Cached `HTMLImageElement` loader |
-| `drawAvatar` | `(x, y, r, url, name, borderCol)` | Circular-clipped avatar with neon ring + initial badge fallback |
-| `fmtTime` | `(seconds)` | Format `M:SS` countdown timer |
-| `pushAlert` | `(text, style)` | Queue top-center alert banner (`'gift'`, `'follow'`, `'big'`) |
-| `addShake` | `(amount)` | Trigger screen shake |
-| `endRound` | `(winner, customMvp)` | End round, show MVP screen, emit `game:result`, auto-restart |
+## 2. Create and wire the mode
 
----
-
-## 3. Six Built-In Game Archetypes
-
-1. **`arena` — Castle Siege** (`frontline`, `lanes`, `tug`): Red vs. Blue armies with frontline barrier physics (`maxRedX` / `minBlueX`) and Y-homing so 300v300 armies clash head-on without slipping past.
-2. **`balls` — Chaos Ball Ring**: Rotating neon ring with gap/obstacle physics; gifts scale ball size/trail and trigger harmonic WebAudio scale notes on bounce.
-3. **`halay` — Live Halay & Dance Party**: Curved hand-holding avatar dance chain; top gifter becomes the crowned **Halay Leader** (`mendil`), raising BPM and accelerating a synthesized folk-synth loop.
-4. **`music` — Synth Maestro & Note Rush**: Center-stage animated musician with a 48-bar radial visualizer; viewer events drop Lead/Bass/Arp/Beat orbs into target rings.
-5. **`boss` — Titan Boss Raid**: Co-op battle against a multi-phase animated Titan Boss; gifts summon heroes and unleash Meteor Strikes, Lasers, and Team Shields.
-6. **`monster` — Monster Hunt**: Psychological chase arena with proximity danger rings (`1–99💎` Turbo Dash + Shield / Revive), `100–499💎` **Become the Monster** takeover & dethroning, and `500+💎` **Targeted Snipe** via `@name` / `kill name` chat commands.
-
----
-
-## 4. Psychological Gift-Ladder & EU/France Compliance
-
-Design gift tiers as a **€0.01–€5+ engagement ladder**:
-- **Micro-Tier (€0.01–€0.50 / 1–49💎) — Loss Aversion & Momentum:** Instant survival dashes, shields, revives, extra soldiers, or combo nudges.
-- **Mid-Tier (€1–€3 / 100–499💎) — Power Fantasy & Status:** Crowned **Monster Takeover**, **Halay Leader**, or **Maestro Overdrive** with prominent circular avatar visibility.
-- **Mega-Tier (€5+ / 500+💎) — Social Sniping & Room Dominance:** Targeted `@name` elimination strikes, Meteor/Laser finishers, TTS shoutouts, and confetti.
-- **EU / France Compliance (ARCOM / ANJ / EU DSA):** Reward viewers exclusively with **in-game entertainment, visual status, and interactive power**—never cash prizes, raffles, or real-money payouts—to stay outside gambling/lottery regulations.
-
----
-
-## 5. Step-by-Step Workflow
-
-### List Built-In Archetypes
 ```bash
-node skills/tiktok-live-game-factory/scripts/create-game-mode.js --list
+node SKILL/scripts/create-game-mode.js --list
+node SKILL/scripts/create-game-mode.js --scaffold-mode laser-tag --title "Laser Tag" --wire --repo REPO
 ```
 
-### Scaffold a New Game Mode
-```bash
-node skills/tiktok-live-game-factory/scripts/create-game-mode.js --scaffold-mode laser-tag --title "Laser Tag Arena" --out public/js/mode-laser-tag.js
-```
-Then wire `<slug>` in `src/store.js` (`GAME_MODES`), `public/js/overlay.js` (`VALID_MODES`), `public/dashboard.html` (`#modeGrid`), and `public/overlay.html` (`<script>` tag). See `references/game-mode-blueprints.md` for the exact checklist.
+`--wire` writes `public/js/mode-laser-tag.js` and registers the mode in the store, overlay, overlay page, dashboard page, dashboard labels and smoke test. All or nothing, and safe to run again: your mode file is never overwritten. The mode's key is `laser_tag` (dashes become underscores), also in the URL. Without `--wire`, `--out FILE` or no option gives the code only, with the checklist.
 
-### Export a Standalone Project
+Then replace the skeleton's logic. Open [game-mode-blueprints.md](references/game-mode-blueprints.md) for the drawing and sound helpers (`E.…`) and how each built-in mode is built.
+
+## 3. Gift rules
+
+Rules are edited in the dashboard, or in `data/rules.json` with the server stopped. For each tier give: threshold in diamonds, effect, duration.
+
+| Tier | Diamonds | Good use |
+|---|---|---|
+| Free | like, follow, comment | join, small help |
+| Small | 1 to 99 | instant boost, shield, revive |
+| Medium | 100 to 499 | visible role for a limited time (Monster, Halay Leader) |
+| Large | 500+ | an event the whole room sees |
+
+**`cooldownMs` is shared by the whole room**, not counted per viewer: a gift sent during the cooldown gets nothing, and the viewer paid for it. Keep it at 0 on gift rules, use it on free actions (chat, like). To slow an effect down, queue it in the mode.
+
+Overlapping thresholds add up: with "≥ 100" and "≥ 500", a 500 gift fires both. Euro values depend on where coins are bought: give them as approximate, or not at all.
+
+**Limits to respect**
+- No cash prize, raffle, or chance of winning something of value in return for a gift: that comes close to a lottery, which French law restricts. Reward with play and visibility only. This is caution, not legal advice.
+- TikTok requires 18 or over to go LIVE and to send gifts. The creator answers for third-party tools, and low quality or inauthentic lives can lose monetisation. Check the current LIVE rules before a first stream.
+- No false urgency, no shaming of those who do not pay, nothing aimed at minors.
+- Names, avatars and comments come from strangers: draw them on the canvas or with `textContent`, never `innerHTML`, and cut long ones.
+
+## 4. Prove it
+
 ```bash
-node skills/tiktok-live-game-factory/scripts/create-game-mode.js --export ../my-tiktok-game --modes arena,monster
+cd REPO && npm install && npm test
+PORT=3177 DATA_DIR=/tmp/arena-test node server.js     # separate data, so real rules stay untouched
+# http://localhost:3177/overlay.html?bg=1&mode=laser_tag&mock=1   (?mock=1 plays invented events)
 ```
-Copies the core platform (`server.js`, `src/`, `public/`, `package.json`, `.env.example`, `.gitignore`, `LICENSE`, `start.bat`, `README.md`), excludes `node_modules/`, `.git/`, `data/*.json`, and `skills/`, sets the default `gameMode`, and customizes the exported `README.md`.
+
+Take a screenshot and look at it, then a second one shrunk to 390 px wide. In the dashboard, run the simulator at the high rate for a minute (`?debug=1` shows the fps), then send one small, one 100💎 and one 500💎 test gift and check each effect happens once. A real live is still a different test: say when it was not done.
+
+## 5. Export a standalone project (only when asked)
+
+```bash
+node SKILL/scripts/create-game-mode.js --export /new/empty/folder --modes monster --repo REPO
+```
+
+Copies the code and tests without `data/`, `.env`, `.git` or `skills/`. `--modes` sets the default mode, the others stay installed. Run `npm install && npm test` in the export. Publish nothing without a clear yes.

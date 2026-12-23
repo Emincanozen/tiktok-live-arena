@@ -158,11 +158,14 @@ Or copy `skills/tiktok-live-game-factory/` into your global skills folder (`~/.g
 # List all 6 built-in game archetypes and monetization hooks
 node skills/tiktok-live-game-factory/scripts/create-game-mode.js --list
 
-# Scaffold a new OverlayModes.<slug> game skeleton
+# Create a new mode and register it everywhere it must be known (all or nothing, safe to run again)
+node skills/tiktok-live-game-factory/scripts/create-game-mode.js --scaffold-mode laser_tag --title "Laser Tag Arena" --wire
+
+# Or only write the skeleton, and wire it by hand with the printed checklist
 node skills/tiktok-live-game-factory/scripts/create-game-mode.js --scaffold-mode laser_tag --title "Laser Tag Arena" --out public/js/mode-laser-tag.js
 
-# Export a clean standalone project with specific default modes
-node skills/tiktok-live-game-factory/scripts/create-game-mode.js --export ../my-tiktok-game --modes arena,monster
+# Export a standalone project. The first mode becomes the default, the others stay installed
+node skills/tiktok-live-game-factory/scripts/create-game-mode.js --export ../my-tiktok-game --modes monster
 ```
 
 ---

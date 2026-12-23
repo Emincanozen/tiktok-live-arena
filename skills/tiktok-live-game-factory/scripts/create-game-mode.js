@@ -8,7 +8,26 @@
 const fs = require('fs');
 const path = require('path');
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
+// The skill is usually installed outside the game repo (~/.claude/skills, ~/.codex/skills...),
+// so the repo is taken from --repo, then from the current folder, then from the script location.
+function isGameRepo(dir) {
+  return ['server.js', 'src/store.js', 'public/js/overlay.js'].every((f) => fs.existsSync(path.join(dir, f)));
+}
+
+function findRepo(explicit) {
+  if (explicit) {
+    const dir = path.resolve(explicit);
+    if (!isGameRepo(dir)) throw new Error(`${dir} is not a TikTok Live Arena repo (server.js, src/store.js, public/js/overlay.js expected).`);
+    return dir;
+  }
+  for (const start of [process.cwd(), path.resolve(__dirname, '..', '..', '..')]) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      if (isGameRepo(dir)) return dir;
+      if (dir === path.dirname(dir)) break;
+    }
+  }
+  throw new Error('TikTok Live Arena repo not found. Pass --repo <path>.');
+}
 
 const ARCHETYPES = [
   {
@@ -54,8 +73,8 @@ function printHelp() {
 
 Usage:
   node create-game-mode.js --list
-  node create-game-mode.js --scaffold-mode <slug> [--title "<Title>"] [--out <file>]
-  node create-game-mode.js --export <target-dir> [--modes arena,monster,...]
+  node create-game-mode.js --scaffold-mode <slug> [--title "<Title>"] [--out <file> | --wire [--repo <dir>]]
+  node create-game-mode.js --export <empty-dir> [--modes arena,monster,...] [--repo <dir>]
   node create-game-mode.js --help
 
 Options:
@@ -63,8 +82,12 @@ Options:
   --scaffold-mode <slug>     Generate an OverlayModes.<slug> JS skeleton using E_SHARED
   --title "<Title>"          Human-readable title for the scaffolded mode
   --out <file>               Write scaffolded JS to <file> (prints to stdout if omitted)
-  --export <target-dir>      Export a clean standalone project to <target-dir>
-  --modes <m1,m2,...>        Comma-separated modes for --export (sets first as default)
+  --wire                     Write public/js/mode-<slug>.js in the repo and register it in the
+                             5 files that must know it (all or nothing, safe to re-run)
+  --repo <dir>               TikTok Live Arena repo (default: current folder or a parent)
+  --export <empty-dir>       Export a clean standalone project
+  --modes <m1,m2,...>        First one becomes the default mode of the export. The others stay
+                             installed: this option does not remove any mode
   --help, -h                 Show this help message`);
 }
 
@@ -79,6 +102,9 @@ function parseArgs(argv) {
     else if (a === '--out') args.out = argv[++i];
     else if (a === '--export') args.exportDir = argv[++i];
     else if (a === '--modes') args.modes = argv[++i];
+    else if (a === '--repo') args.repo = argv[++i];
+    else if (a === '--wire') args.wire = true;
+    else throw new Error(`Unknown option: ${a} (see --help)`);
   }
   return args;
 }
@@ -101,7 +127,8 @@ function listArchetypes() {
 function buildScaffold(slug, title) {
   const safeVar = slug.replace(/-/g, '_');
   const displayTitle = title || slug.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  const code = `/* TikTok Live Arena — Custom Mode: ${displayTitle} (${slug}) */
+  const js = (s) => JSON.stringify(s).slice(1, -1).replace(/'/g, "\\'");
+  const code = `/* TikTok Live Arena — Custom Mode: ${displayTitle.replace(/\*\//g, '')} (${slug}) */
 (function () {
   'use strict';
 
@@ -129,12 +156,12 @@ function buildScaffold(slug, title) {
           y: 240 + Math.random() * (E.H - 440),
           vx: (Math.random() - 0.5) * 140,
           vy: (Math.random() - 0.5) * 140,
-          r: dm >= 100 ? 36 : 22,
+          r: dm >= 100 ? 58 : 36,
           name,
           avatar,
           col: dm >= 100 ? '#ffd23f' : '#00e5ff',
         });
-        if (actors.length > 150) actors.shift();
+        if (actors.length > 80) actors.shift();
         score += Math.max(1, dm || a.units || 1);
         E.tone(440 + Math.min(440, dm * 4), 0.09, 'triangle', 0.12);
       } else if (a.type === 'boost') {
@@ -142,7 +169,7 @@ function buildScaffold(slug, title) {
         score += a.power || 50;
         E.addShake(14);
         E.confetti();
-        E.pushAlert('${displayTitle}: ' + name + ' triggered a MEGA BOOST!', 'big');
+        E.pushAlert('${js(displayTitle)}: ' + name + ' triggered a MEGA BOOST!', 'big');
       }
     }
 
@@ -167,23 +194,63 @@ function buildScaffold(slug, title) {
       }
       for (const p of actors) {
         E.drawAvatar(p.x, p.y, p.r, p.avatar, p.name, p.col);
-        E.txt(p.name, p.x, p.y + p.r + 22, '700 16px Segoe UI, Arial', '#fff', 'center');
+        E.txt(p.name.slice(0, 12), p.x, p.y + p.r + 42, '700 40px Segoe UI, Arial', '#fff', 'center');
       }
-      E.txt('${displayTitle.toUpperCase()} • SCORE: ' + score, E.W / 2, 68, '800 30px Segoe UI, Arial', '#ffd23f', 'center');
+      E.txt('${js(displayTitle.toUpperCase())} • SCORE: ' + score, E.W / 2, 150, '800 60px Segoe UI, Arial', '#ffd23f', 'center');
     }
 
     return { reset, onAction, update, draw };
   })();
 })();
 `;
-  const checklist = `Wiring checklist for '${safeVar}':
-1. src/store.js        -> Add '${safeVar}' to GAME_MODES
-2. public/js/overlay.js -> Add '${safeVar}' to VALID_MODES
-3. public/overlay.html  -> Include this script after overlay-modes.js
-4. public/dashboard.html-> Add <button type="button" class="mode-card" data-mode="${safeVar}"> inside #modeGrid
-5. tests/smoke.js       -> Add { gameMode: '${safeVar}' } to modeCases and run npm test`;
+  const checklist = `Wiring checklist for '${safeVar}' (or let --wire do it):
+1. src/store.js            -> add '${safeVar}' to GAME_MODES
+2. public/js/overlay.js    -> add '${safeVar}' to VALID_MODES
+3. public/overlay.html     -> load the script after overlay-modes.js and before overlay.js
+4. public/dashboard.html   -> add <button type="button" class="mode-card" data-mode="${safeVar}"> inside #modeGrid
+5. public/js/dashboard.js  -> add a label to MODE_LABELS
+6. tests/smoke.js          -> add { gameMode: '${safeVar}' } to modeCases, then run npm test`;
 
-  return { code, checklist };
+  return { code, checklist, key: safeVar, displayTitle };
+}
+
+function wireMode(repo, slug, scaffold) {
+  const { code, key, displayTitle } = scaffold;
+  if (ARCHETYPES.some((a) => a.slug === key)) throw new Error(`'${key}' is already a built-in mode.`);
+  const html = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const file = `mode-${key.replace(/_/g, '-')}.js`;
+  const quoted = `'${key}'`;
+  const label = JSON.stringify(displayTitle);
+  const edits = [
+    ['src/store.js', quoted, /(const GAME_MODES = \[[^\]]*)\]/, (m, a) => `${a}, ${quoted}]`],
+    ['public/js/overlay.js', quoted, /(const VALID_MODES = \[[^\]]*)\]/, (m, a) => `${a}, ${quoted}]`],
+    ['public/overlay.html', `/js/${file}`, /(<script src="\/js\/overlay\.js"><\/script>)/, (m, a) => `<script src="/js/${file}"></script>\n${a}`],
+    ['public/dashboard.html', `data-mode="${key}"`, /(id="modeGrid">[\s\S]*?<\/button>)(\s*<\/div>)/,
+      (m, a, b) => `${a}\n          <button type="button" class="mode-card" data-mode="${key}">\n            <span class="mode-icon">🎮</span>\n            <span class="mode-name">${html(displayTitle)}</span>\n            <span class="mode-sub">New</span>\n          </button>${b}`],
+    ['public/js/dashboard.js', `${key}:`, /(const MODE_LABELS = \{)/, (m, a) => `${a}\n    ${key}: ${label},`],
+    ['tests/smoke.js', `gameMode: ${quoted}`, /(const modeCases = \[)/, (m, a) => `${a}\n      { gameMode: ${quoted} },`],
+  ];
+  const writes = [];
+  const missing = [];
+  for (const [rel, already, find, replace] of edits) {
+    const abs = path.join(repo, rel);
+    const raw = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+    const text = raw.replace(/\r\n/g, '\n');
+    if (text.includes(already)) { writes.push([rel, null]); continue; }
+    if (!find.test(text)) { missing.push(rel); continue; }
+    const next = text.replace(find, replace);
+    writes.push([rel, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next]);
+  }
+  if (missing.length) throw new Error(`Nothing was written: expected code not found in ${missing.join(', ')}. Wire by hand with the checklist.`);
+  const modeFile = path.join(repo, 'public', 'js', file);
+  if (fs.existsSync(modeFile)) console.log(`kept      public/js/${file} (already there, your code is not overwritten)`);
+  else { fs.writeFileSync(modeFile, code, 'utf8'); console.log(`created   public/js/${file}`); }
+  for (const [rel, content] of writes) {
+    if (content === null) { console.log(`unchanged ${rel}`); continue; }
+    fs.writeFileSync(path.join(repo, rel), content, 'utf8');
+    console.log(`wired     ${rel}`);
+  }
+  console.log(`\nNow: npm test, then open http://localhost:3000/overlay.html?bg=1&mode=${key}&mock=1 and look at it.`);
 }
 
 function copyRecursive(src, dst) {
@@ -200,16 +267,26 @@ function copyRecursive(src, dst) {
   }
 }
 
-function exportProject(targetDir, modesCsv) {
+function exportProject(targetDir, modesCsv, repo) {
   const dest = path.resolve(targetDir);
-  if (dest === REPO_ROOT) {
-    throw new Error('Export target directory cannot be the source repository root.');
+  const inside = path.relative(repo, dest);
+  if (!inside || !(inside.startsWith('..') || path.isAbsolute(inside))) {
+    throw new Error('Export outside the source repository.');
   }
+  if (fs.existsSync(dest) && fs.readdirSync(dest).length) throw new Error(`${dest} is not empty.`);
+  const storeText = fs.readFileSync(path.join(repo, 'src', 'store.js'), 'utf8');
+  const listed = storeText.match(/const GAME_MODES = \[([^\]]*)\]/);
+  const known = listed ? listed[1].match(/[\w-]+/g) : ARCHETYPES.map((a) => a.slug);
+  const selected = (modesCsv || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const unknown = selected.filter((s) => !known.includes(s));
+  if (unknown.length) throw new Error(`Unknown mode: ${unknown.join(', ')}. Known: ${known.join(', ')}.`);
   const copyItems = [
     'server.js',
     'src',
     'public',
+    'tests',
     'package.json',
+    'package-lock.json',
     '.env.example',
     '.gitignore',
     'LICENSE',
@@ -219,7 +296,7 @@ function exportProject(targetDir, modesCsv) {
 
   fs.mkdirSync(dest, { recursive: true });
   for (const item of copyItems) {
-    const srcPath = path.join(REPO_ROOT, item);
+    const srcPath = path.join(repo, item);
     if (fs.existsSync(srcPath)) {
       copyRecursive(srcPath, path.join(dest, item));
     }
@@ -229,27 +306,35 @@ function exportProject(targetDir, modesCsv) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, '.gitkeep'), '', 'utf8');
 
-  if (modesCsv) {
-    const known = new Set(ARCHETYPES.map((a) => a.slug));
-    const selected = modesCsv
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => known.has(s));
-    if (selected.length) {
-      const storeFile = path.join(dest, 'src', 'store.js');
-      let storeSrc = fs.readFileSync(storeFile, 'utf8');
-      storeSrc = storeSrc.replace(/gameMode:\s*'arena'/, `gameMode: '${selected[0]}'`);
-      fs.writeFileSync(storeFile, storeSrc, 'utf8');
+  // The smoke test also checks the skills/ folder, which is not exported.
+  const smoke = path.join(dest, 'tests', 'smoke.js');
+  if (fs.existsSync(smoke)) {
+    const text = fs.readFileSync(smoke, 'utf8');
+    fs.writeFileSync(smoke, text.replace(/[ \t]*\/\/ 8\. Skill & CLI[\s\S]*?console\.log\('\[smoke\] Skill[^\n]*\n/, ''), 'utf8');
+  }
 
-      const readmeFile = path.join(dest, 'README.md');
-      let readme = fs.readFileSync(readmeFile, 'utf8');
-      readme = `> Standalone export configured with default mode **\`${selected[0]}\`** (enabled modes: ${selected.map((m) => `\`${m}\``).join(', ')}).\n\n` + readme;
-      fs.writeFileSync(readmeFile, readme, 'utf8');
+  if (selected.length) {
+    const storeFile = path.join(dest, 'src', 'store.js');
+    const before = fs.readFileSync(storeFile, 'utf8');
+    const after = before.replace(/gameMode:\s*'[\w-]+'/, `gameMode: '${selected[0]}'`);
+    fs.writeFileSync(storeFile, after, 'utf8');
+    if (!after.includes(`gameMode: '${selected[0]}'`)) throw new Error('Default mode not set: gameMode not found in src/store.js.');
+    // The smoke test asserts the default mode.
+    if (fs.existsSync(smoke)) {
+      const text = fs.readFileSync(smoke, 'utf8');
+      fs.writeFileSync(smoke, text
+        .replace(/(initial\.settings\.gameMode, )'[\w-]+'/, `$1'${selected[0]}'`)
+        .replace(/(initial\.mode, \{ gameMode: )'[\w-]+'/, `$1'${selected[0]}'`), 'utf8');
+    }
+    const readmeFile = path.join(dest, 'README.md');
+    if (fs.existsSync(readmeFile)) {
+      const rest = known.filter((m) => m !== selected[0]).map((m) => `\`${m}\``).join(', ');
+      fs.writeFileSync(readmeFile, `> Standalone export. Default mode: **\`${selected[0]}\`**. Also installed: ${rest}.\n\n` + fs.readFileSync(readmeFile, 'utf8'), 'utf8');
     }
   }
 
   console.log(`Exported standalone project to: ${dest}`);
-  console.log('Next steps: cd into target directory, run `npm install`, then `npm start`.');
+  console.log('Next steps: cd into target directory, run `npm install`, `npm test`, then `npm start`.');
 }
 
 function main() {
@@ -263,8 +348,11 @@ function main() {
   }
   if (args.scaffoldMode) {
     const slug = sanitizeSlug(args.scaffoldMode);
-    const { code, checklist } = buildScaffold(slug, args.title);
-    if (args.out) {
+    const scaffold = buildScaffold(slug, args.title);
+    const { code, checklist } = scaffold;
+    if (args.wire) {
+      wireMode(findRepo(args.repo), slug, scaffold);
+    } else if (args.out) {
       const outPath = path.resolve(args.out);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, code, 'utf8');
@@ -275,7 +363,7 @@ function main() {
     }
   }
   if (args.exportDir) {
-    exportProject(args.exportDir, args.modes);
+    exportProject(args.exportDir, args.modes, findRepo(args.repo));
   }
 }
 
